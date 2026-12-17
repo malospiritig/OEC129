@@ -1,0 +1,37 @@
+# Ripasso Giorno 3 - compiti 1 e 2: Deployment api con risorse
+# e variabili d'ambiente lette una per una dalla ConfigMap impostazioni.
+# Prima:  kubectl create configmap impostazioni --from-literal=MODO=prova --from-literal=LIVELLO=3 -n ripasso-g3
+# Poi:    kubectl apply -f api-env.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: ripasso-g3
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.28
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        env:
+        - name: MODO                    # nome della variabile nel container
+          valueFrom:
+            configMapKeyRef:
+              name: impostazioni        # la ConfigMap
+              key: MODO                 # la chiave da leggere
+        - name: LIVELLO
+          valueFrom:
+            configMapKeyRef:
+              name: impostazioni
+              key: LIVELLO
