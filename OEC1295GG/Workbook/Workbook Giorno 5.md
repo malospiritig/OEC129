@@ -253,17 +253,19 @@ Poi, in PowerShell come amministratore:
 ```powershell
 multipass stop k8s-w2
 cd C:\k8s-lab
-powershell -ExecutionPolicy Bypass -File .\crea-macchine.ps1 -Nodi k8s-cp2,k8s-cp3,k8s-lb
+Get-ChildItem *.ps1 | Unblock-File
+powershell -ExecutionPolicy Bypass -File .\crea-macchine-k8s.ps1 -Nodi k8s-cp2,k8s-cp3,k8s-lb
 multipass list
 ```
 
-È lo stesso script dell'esercizio 2.1 del Giorno 1, con l'elenco delle macchine da creare. Crea solo le macchine, con l'indirizzo fisso e lo snapshot `iniziale`: Kubernetes lo installi tu al passo 3 dell'esercizio 16.2.
+Lo script `crea-macchine-k8s.ps1` è nella cartella `Script` del materiale del corso: copialo in `C:\k8s-lab` prima di lanciarlo. Usa PowerShell a 64 bit, aperto come amministratore. Lo script crea le macchine con l'indirizzo fisso e prepara `k8s-cp2` e `k8s-cp3` come il passo 3 dell'esercizio 16.2: containerd, kubeadm, kubelet e kubectl. Legge la versione di Kubernetes da `k8s-cp` e installa la stessa sui nodi nuovi. Non esegue il join: lo fai tu al passo 5 dell'esercizio 16.2. Su `k8s-lb` scrive solo i nomi delle macchine: HAProxy lo installi tu al passo 1.
 
-**Esito atteso**: `k8s-w2` è `Stopped`; `k8s-cp2`, `k8s-cp3` e `k8s-lb` sono `Running`, con gli indirizzi `172.16.90.13`, `.14` e `.15`.
+**Esito atteso**: lo script termina con *Macchine pronte* e indica la versione di Kubernetes installata, uguale a quella di `k8s-cp`. `k8s-w2` è `Stopped`; `k8s-cp2`, `k8s-cp3` e `k8s-lb` sono `Running`, con gli indirizzi `172.16.90.13`, `.14` e `.15`.
 
 **Se non corrisponde**:
 
-- Lo script si ferma con *ERRORE*: leggi il messaggio e il registro `C:\k8s-lab\crea-macchine.log`, come nell'esercizio 2.1 del Giorno 1, passo 2. Se il file dello script manca, copialo dall'appendice C del workbook del Giorno 1.
+- Lo script si ferma con *ERRORE*: leggi il messaggio e il registro `C:\k8s-lab\crea-macchine.log`, come nell'esercizio 2.1 del Giorno 1, passo 2.
+- Non hai `crea-macchine-k8s.ps1`: usa `crea-macchine.ps1` dell'appendice C del workbook del Giorno 1, con lo stesso elenco di macchine. Crea le macchine senza Kubernetes: in quel caso il passo 3 dell'esercizio 16.2 va eseguito per intero.
 - *not enough memory*: chiudi i programmi aperti sulla postazione e rilancia lo script, che crea solo le macchine mancanti.
 
 **Perché conta**: la postazione ha 16 GB di memoria. Sei macchine accese insieme non ci stanno; con `k8s-w2` fermo, il cluster continua a funzionare sul worker `k8s-w1`.
@@ -489,7 +491,14 @@ kubectl get nodes
 
 ### Passo 3 — Preparare k8s-cp2 e k8s-cp3
 
-Su `k8s-cp2` e su `k8s-cp3`: crea `prepara-nodo.sh` copiando l'appendice C, con la versione del corso, e lancialo. Lo script scrive anche l'indirizzo fisso del nodo per il kubelet.
+Se hai creato le macchine con `crea-macchine-k8s.ps1`, la preparazione è già fatta: su `k8s-cp2` e su `k8s-cp3` esegui solo il controllo.
+
+```bash
+kubeadm version -o short
+systemctl is-enabled kubelet
+```
+
+Se hai usato `crea-macchine.ps1`, su `k8s-cp2` e su `k8s-cp3` crea `prepara-nodo.sh` copiando l'appendice C, con la versione del corso, e lancialo. Lo script scrive anche l'indirizzo fisso del nodo per il kubelet.
 
 ```bash
 sudo bash prepara-nodo.sh
