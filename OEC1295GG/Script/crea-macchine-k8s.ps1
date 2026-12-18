@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  OEC129 Kubernetes for Administrators (CKA) - corso in 4 giorni.
+  OEC129 Kubernetes for Administrators (CKA) - corso in 5 giorni.
   Installa Multipass con winget, crea la rete del laboratorio a indirizzi fissi
   e le macchine Ubuntu del cluster, CON i pacchetti di Kubernetes
   (containerd, kubeadm, kubelet, kubectl), SENZA kubeadm init ne' join.
@@ -23,12 +23,16 @@
   Versione minore di Kubernetes per il repository dei pacchetti. Predefinito: v1.36.
 .PARAMETER Nodi
   Macchine da creare. Predefinito: k8s-cp, k8s-w1, k8s-w2.
+.PARAMETER Versione
+  Patch esatta dei pacchetti, per esempio 1.36.8. Se manca e k8s-cp esiste gia',
+  lo script legge la versione del cluster da k8s-cp: i nodi nuovi hanno la stessa.
 .PARAMETER SenzaSnapshot
   Non prende lo snapshot finale.
 #>
 param(
     [string]$K8s = 'v1.36',
     [string[]]$Nodi = @('k8s-cp', 'k8s-w1', 'k8s-w2'),
+    [string]$Versione = '',
     [switch]$SenzaSnapshot
 )
 $Snapshot      = 'preparato'
@@ -36,6 +40,9 @@ $NomeCloudInit = 'nodo-k8s.yaml'
 $TimeoutLancio = 1800
 $ControlloNodo = 'if [ -f /var/lib/prepara-k8s.done ]; then echo PRONTO $(kubeadm version -o short 2>/dev/null) kubelet $(systemctl is-enabled kubelet 2>/dev/null); fi'
 $Prossimo      = "Macchine pronte. Entra in un nodo con: multipass shell k8s-cp`nNodi preparati, senza cluster. Prosegui con l'esercizio 3.1 dal passo 3 (kubeadm init) e poi il passo 5 (Calico)."
+if ($Nodi -contains 'k8s-cp2' -or $Nodi -contains 'k8s-cp3') {
+    $Prossimo = "Macchine pronte, con Kubernetes installato e senza join.`nProsegui con l'esercizio 16.2 dal passo 1 (HAProxy su k8s-lb); il passo 3 (prepara-nodo.sh) e' gia' fatto.`nRicorda: con sei macchine la memoria non basta, k8s-w2 deve restare fermo (multipass stop k8s-w2)."
+}
 
 # ---------------------------------------------------------------------------
 # Parametri e controlli iniziali
@@ -153,13 +160,45 @@ if ($drv -ne 'hyperv') {
 # ---------------------------------------------------------------------------
 # 3. Rete del laboratorio: switch interno con indirizzo fisso per la postazione
 # ---------------------------------------------------------------------------
+# L'archivio di Multipass spostato fuori da C: (MULTIPASS_STORAGE) deve essere
+# scrivibile da SYSTEM, l'utente del servizio: altrimenti il lancio fallisce
+# con "Failed to copy ... ubuntu-24.04-server-cloudimg-amd64.vhdx".
+$archivio = [Environment]::GetEnvironmentVariable('MULTIPASS_STORAGE', 'Machine')
+if ($archivio -and (Test-Path $archivio)) {
+    $sys = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $scrive = (Get-Acl $archivio).Access | Where-Object {
+        $id = $null
+        try { $id = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]) } catch { }
+        $id -eq $sys -and $_.AccessControlType -eq 'Allow' -and
+        ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Write)
+    }
+    if (-not $scrive) {
+        Scrivi "   archivio di Multipass in $archivio senza permessi di scrittura per SYSTEM: li assegno" 'Yellow'
+        & icacls $archivio /grant '*S-1-5-18:(OI)(CI)F' /T /C /Q | Out-Null
+        & icacls $archivio /grant '*S-1-5-83-0:(OI)(CI)M' /T /C /Q | Out-Null
+        Restart-Service Multipass -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 15
+    } else { Scrivi "   archivio di Multipass in $archivio, permessi corretti" }
+}
+
 Scrivi '3. Rete del laboratorio' 'Cyan'
 if (-not (Get-VMSwitch -Name $Switch -ErrorAction SilentlyContinue)) {
     New-VMSwitch -Name $Switch -SwitchType Internal | Out-Null
     Scrivi "   switch $Switch creato"
 } else { Scrivi "   switch $Switch già presente" }
 $alias = "vEthernet ($Switch)"
+$altrove = @('ActiveStore', 'PersistentStore') | ForEach-Object {
+    Get-NetIPAddress -IPAddress $IpHost -PolicyStore $_ -ErrorAction SilentlyContinue
+} | Where-Object { $_.InterfaceAlias -ne $alias } | Select-Object -ExpandProperty InterfaceAlias -Unique
+if ($altrove) {
+    $chi = $altrove | Select-Object -First 1
+    Ferma ("l'indirizzo $IpHost e' gia' assegnato a '$($altrove -join "', '")'. Due switch sulla stessa rete vanno in conflitto. " +
+           "Se quel laboratorio ora non serve, togli l'indirizzo e rilancia lo script:  " +
+           "Remove-NetIPAddress -InterfaceAlias `"$chi`" -IPAddress $IpHost -Confirm:`$false")
+}
 if (-not (Get-NetIPAddress -InterfaceAlias $alias -IPAddress $IpHost -ErrorAction SilentlyContinue)) {
+    # un resto rimasto solo nella configurazione salvata bloccherebbe New-NetIPAddress
+    Remove-NetIPAddress -InterfaceAlias $alias -IPAddress $IpHost -PolicyStore PersistentStore -Confirm:$false -ErrorAction SilentlyContinue
     New-NetIPAddress -InterfaceAlias $alias -IPAddress $IpHost -PrefixLength 24 | Out-Null
     Scrivi "   indirizzo $IpHost assegnato alla postazione"
 } else { Scrivi "   indirizzo $IpHost già presente" }
@@ -259,7 +298,12 @@ write_files:
       echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/$K8S/deb/ /" \
         > /etc/apt/sources.list.d/kubernetes.list
       for i in 1 2 3 4 5; do apt-get update -q && break; sleep 15; done
-      apt-get install -y -q kubelet kubeadm kubectl
+      VER=__VER__
+      if [ -n "$VER" ]; then
+        apt-get install -y -q kubelet="$VER-*" kubeadm="$VER-*" kubectl="$VER-*"
+      else
+        apt-get install -y -q kubelet kubeadm kubectl
+      fi
       apt-mark hold kubelet kubeadm kubectl
       systemctl enable --now kubelet
 
@@ -271,7 +315,7 @@ write_files:
 
       # sui control plane, immagini scaricate in anticipo
       case "$(hostname)" in
-        k8s-cp|k8s-cp2|k8s-cp3) kubeadm config images pull ;;
+        k8s-cp|k8s-cp2|k8s-cp3) kubeadm config images pull ${VER:+--kubernetes-version v$VER} ;;
       esac
 
       if [ -n "$IP" ] && systemctl is-enabled kubelet && kubeadm version -o short; then
@@ -288,9 +332,24 @@ runcmd:
 # ---------------------------------------------------------------------------
 # 4. File cloud-init (righe Unix, senza BOM)
 # ---------------------------------------------------------------------------
+# Versione esatta dei pacchetti: se il cluster esiste gia', quella di k8s-cp,
+# cosi' i nodi aggiunti hanno la stessa patch degli altri.
+if (-not $Versione -and ($Nodi -notcontains 'k8s-cp')) {
+    $rv = Avvia-Multipass 'exec k8s-cp -- kubeadm version -o short' 60
+    if ($rv.Uscita -eq 0 -and $rv.Testo -match 'v(\d+\.\d+\.\d+)') { $Versione = $Matches[1] }
+}
+if ($Versione) {
+    $Versione = $Versione.TrimStart('v')
+    $minore = 'v' + ($Versione -replace '^(\d+\.\d+)\..*$', '$1')
+    if ($minore -ne $K8s) { $K8s = $minore }
+    Scrivi "   pacchetti di Kubernetes alla versione del cluster: $Versione"
+} else {
+    Scrivi "   pacchetti di Kubernetes: ultima patch disponibile di $K8s"
+}
+
 Scrivi '4. File cloud-init' 'Cyan'
 $CloudInit = Join-Path $Cartella $NomeCloudInit
-$testo = $Yaml.Replace('__K8S__', $K8s) -replace "`r", ''
+$testo = $Yaml.Replace('__K8S__', $K8s).Replace('__VER__', $Versione) -replace "`r", ''
 [IO.File]::WriteAllText($CloudInit, $testo, (New-Object Text.UTF8Encoding($false)))
 Scrivi "   $CloudInit"
 
@@ -304,7 +363,18 @@ foreach ($n in $Nodi) {
     Scrivi "   ${n}: $($p.Cpu) CPU, $($p.Mem), 20G di disco, 172.16.90.$($p.N)..."
     $r = Avvia-Multipass "launch $Immagine --name $n --cpus $($p.Cpu) --memory $($p.Mem) --disk 20G --network name=$Switch,mode=manual --cloud-init `"$CloudInit`" --timeout $TimeoutLancio" ($TimeoutLancio + 300)
     if ($r.Uscita -eq 0) { Scrivi "   ${n}: creata" 'Green' }
-    else { Scrivi "   ${n}: $($r.Testo)" 'Yellow' }
+    else {
+        Scrivi "   ${n}: $($r.Testo)" 'Yellow'
+        $consiglio = ''
+        if ($r.Testo -match 'Failed to copy') {
+            $dove = if ($archivio) { $archivio } else { 'C:\ProgramData\Multipass' }
+            $consiglio = " Il servizio Multipass non riesce a scrivere nel suo archivio: controlla i permessi di SYSTEM con  icacls `"$dove`"."
+        } elseif ($r.Testo -match 'vhdx failed|qemu-img') {
+            $consiglio = ' Un antivirus blocca un componente di Multipass: escludi la cartella di Multipass e reinstallalo.'
+        }
+        Ferma ("creazione di $n non riuscita (messaggio sopra).$consiglio " +
+               "Poi:  multipass delete --purge $n  e rilancia lo script.")
+    }
 }
 
 # ---------------------------------------------------------------------------
